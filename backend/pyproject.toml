@@ -1,0 +1,38 @@
+[project]
+name = "aeronav-backend"
+version = "1.0.0"
+description = "AeroNav GPS-Denied Autonomous Aerial Navigation, A* Dynamic Replanning, OpenCV/YOLO Perception, and MAVLink v2 backend"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+warn_return_any = true
+disallow_untyped_defs = true
+disallow_any_generics = true
+ignore_missing_imports = false
+
+[[tool.mypy.overrides]]
+module = [
+    "cv2",
+    "cv2.*",
+    "pymavlink",
+    "pymavlink.*",
+    "psutil",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

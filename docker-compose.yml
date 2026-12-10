@@ -1,0 +1,33 @@
+services:
+  aeronav:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aeronav:latest
+    container_name: aeronav-console
+    restart: unless-stopped
+    ports:
+      - "${AERONAV_PORT:-8085}:8000"
+    mem_limit: 256m
+    memswap_limit: 512m
+    cpus: 1.0
+    environment:
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - OPENCV_NUM_THREADS=1
+      - MAVLINK20=1
+      - AERONAV_YOLO_MODEL_PATH=/app/backend/models/yolov8n.onnx
+      - AERONAV_YOLO_INPUT_SIZE=320
+      - AERONAV_PERCEPTION_MAX_DIM=640
+    volumes:
+      # Optional: mount a pre-fetched yolov8n.onnx without rebuilding the container.
+      - ./backend/models:/app/backend/models:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

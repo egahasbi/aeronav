@@ -1,0 +1,57 @@
+name: AeroNav CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend Lint, Typecheck, Tests & Benchmark
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install backend dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Ruff lint check (backend)
+        run: ruff check .
+      - name: Ruff lint check (scripts, px4_bridge, ros2_ws)
+        working-directory: .
+        run: ruff check --config backend/pyproject.toml scripts px4_bridge ros2_ws
+      - name: Strict mypy type check
+        run: mypy app tests
+      - name: Pytest suite
+        run: pytest -v
+      - name: Reproducible benchmark check
+        working-directory: .
+        run: python scripts/benchmark.py
+
+  frontend:
+    name: Frontend Typecheck & Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript check
+        run: npm run typecheck
+      - name: Production Vite build
+        run: npm run build

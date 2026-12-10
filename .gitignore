@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+build/
+dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Optional large ONNX/PyTorch models & partial downloads (fetched via scripts/fetch_model.py)
+backend/models/*.onnx
+backend/models/*.onnx.part
+*.onnx
+*.pt
+
+# Local exported QGroundControl mission plans
+*.plan
+
+# Private interview study notes
+docs/INTERVIEW_WALKTHROUGH.md
+
+# ROS 2 build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Local QA, IDE, & OS artifacts
+.qa/
+*.log
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
