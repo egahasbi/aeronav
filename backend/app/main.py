@@ -130,6 +130,7 @@ async def health() -> HealthResponse:
         sim_tick=simulator.tick,
         flight_state=simulator.flight_state,
         rss_mb=_current_rss_mb(),
+        planner_backend=simulator.planner.backend,
     )
 
 

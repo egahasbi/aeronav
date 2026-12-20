@@ -171,3 +171,4 @@ class HealthResponse(BaseModel):
     sim_tick: int
     flight_state: FlightState
     rss_mb: float | None = None
+    planner_backend: Literal["python", "cpp"] = "python"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -11,8 +12,19 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
+try:  # Optional C++17 core (cpp/); the pure-Python planner below is the fallback.
+    import aeronav_core
+
+    CPP_AVAILABLE = True
+except ImportError:  # pragma: no cover - exercised when the extension is not built
+    aeronav_core = None  # type: ignore[assignment]
+    CPP_AVAILABLE = False
+
 HeuristicName = Literal["octile", "euclidean"]
+BackendName = Literal["python", "cpp"]
 CellCoord = tuple[int, int]
+
+BACKEND_ENV_VAR = "AERONAV_PLANNER_BACKEND"
 
 SQRT2 = math.sqrt(2.0)
 OCTILE_DIAG_DELTA = SQRT2 - 2.0
@@ -42,6 +54,27 @@ class PlanResult:
     heuristic: HeuristicName
     inflation_radius: int
     reason: str = ""
+
+
+def resolve_backend(requested: str | None = None) -> BackendName:
+    """Pick the search backend: explicit argument, else $AERONAV_PLANNER_BACKEND, else auto.
+
+    ``auto`` uses the C++ core when ``import aeronav_core`` succeeded and Python otherwise.
+    ``cpp`` raises ImportError when the extension is not built; ``python`` always works.
+    """
+    choice = (requested or os.environ.get(BACKEND_ENV_VAR) or "auto").strip().lower()
+    if choice == "python":
+        return "python"
+    if choice == "cpp":
+        if not CPP_AVAILABLE:
+            raise ImportError(
+                f"{BACKEND_ENV_VAR}=cpp but the aeronav_core extension is not built "
+                "(pip install ./cpp)"
+            )
+        return "cpp"
+    if choice == "auto":
+        return "cpp" if CPP_AVAILABLE else "python"
+    raise ValueError(f"Unknown planner backend {choice!r}; expected auto, cpp or python")
 
 
 def _disk_kernel(radius: int) -> npt.NDArray[np.uint8]:
@@ -99,6 +132,7 @@ class OccupancyGridPlanner:
         cell_size_m: float = 0.5,
         inflation_radius: int = 1,
         heuristic: HeuristicName = "octile",
+        backend: str | None = None,
     ) -> None:
         if width < 4 or height < 4:
             raise ValueError("Grid dimensions must be at least 4x4")
@@ -112,6 +146,7 @@ class OccupancyGridPlanner:
         self.cell_size_m = cell_size_m
         self.inflation_radius = inflation_radius
         self.heuristic: HeuristicName = heuristic
+        self.backend: BackendName = resolve_backend(backend)
 
         self._raw_grid: npt.NDArray[np.uint8] = np.zeros((height, width), dtype=np.uint8)
         self._inflated_grid: npt.NDArray[np.uint8] = np.zeros((height, width), dtype=np.uint8)
@@ -205,6 +240,8 @@ class OccupancyGridPlanner:
         self, start: CellCoord, end: CellCoord, use_inflation: bool = True
     ) -> bool:
         grid = self.inflated_grid if use_inflation else self._raw_grid
+        if self.backend == "cpp":
+            return bool(aeronav_core.has_line_of_sight(grid, start, end))
         for cx, cy in supercover_line(start, end):
             if not (0 <= cx < self.width and 0 <= cy < self.height):
                 return False
@@ -216,6 +253,9 @@ class OccupancyGridPlanner:
         """Prune redundant waypoints while preserving obstacle clearance along each segment."""
         if len(raw_path) <= 2:
             return list(raw_path)
+        if self.backend == "cpp":
+            grid = self.inflated_grid if use_inflation else self._raw_grid
+            return aeronav_core.smooth_path(grid, raw_path)
 
         smoothed: list[CellCoord] = [raw_path[0]]
         anchor_idx = 0
@@ -256,6 +296,107 @@ class OccupancyGridPlanner:
             if not self.has_line_of_sight(path[i], path[i + 1], use_inflation=use_inflation):
                 return True
         return False
+
+    def _search(
+        self,
+        grid: npt.NDArray[np.uint8],
+        start: CellCoord,
+        goal: CellCoord,
+        heuristic: HeuristicName,
+    ) -> tuple[bool, list[CellCoord], int]:
+        """Run A* on the active backend. Returns (found, raw_path, nodes_expanded)."""
+        if self.backend == "cpp":
+            found, path, _cost, nodes = aeronav_core.astar(grid, start, goal, heuristic)
+            return found, path, nodes
+        return self._search_python(grid, start, goal, heuristic)
+
+    def _search_python(
+        self,
+        grid: npt.NDArray[np.uint8],
+        start: CellCoord,
+        goal: CellCoord,
+        heuristic: HeuristicName,
+    ) -> tuple[bool, list[CellCoord], int]:
+        sx, sy = start
+        gx, gy = goal
+        w = self.width
+        h = self.height
+        total_cells = w * h
+        blocked = grid.ravel().tolist()
+
+        start_idx = sy * w + sx
+        goal_idx = gy * w + gx
+
+        inf = float("inf")
+        g_score = [inf] * total_cells
+        came_from = [-1] * total_cells
+        closed = bytearray(total_cells)
+
+        g_score[start_idx] = 0.0
+        use_octile = heuristic == "octile"
+        hypot = math.hypot
+
+        if use_octile:
+            dx0 = abs(gx - sx)
+            dy0 = abs(gy - sy)
+            h0 = (dx0 + dy0) + OCTILE_DIAG_DELTA * (dx0 if dx0 < dy0 else dy0)
+        else:
+            h0 = hypot(gx - sx, gy - sy)
+
+        # Tie-break on deterministic cell index so replanning stays reproducible.
+        open_heap: list[tuple[float, float, int]] = [(h0, 0.0, start_idx)]
+        heappush = heapq.heappush
+        heappop = heapq.heappop
+
+        nodes_expanded = 0
+        found = False
+
+        while open_heap:
+            _, cur_g, cur_idx = heappop(open_heap)
+            if closed[cur_idx]:
+                continue
+            closed[cur_idx] = 1
+            nodes_expanded += 1
+
+            if cur_idx == goal_idx:
+                found = True
+                break
+
+            cx = cur_idx % w
+            cy = cur_idx // w
+
+            for dx, dy, step_cost in NEIGHBORS_8:
+                nx = cx + dx
+                ny = cy + dy
+                if nx < 0 or nx >= w or ny < 0 or ny >= h:
+                    continue
+                n_idx = ny * w + nx
+                if closed[n_idx] or blocked[n_idx]:
+                    continue
+                # Prevent diagonal moves from cutting across obstacle corners.
+                if dx != 0 and dy != 0 and (blocked[cy * w + nx] or blocked[ny * w + cx]):
+                    continue
+
+                tentative_g = cur_g + step_cost
+                if tentative_g < g_score[n_idx]:
+                    g_score[n_idx] = tentative_g
+                    came_from[n_idx] = cur_idx
+                    if use_octile:
+                        adx = gx - nx if gx >= nx else nx - gx
+                        ady = gy - ny if gy >= ny else ny - gy
+                        h_val = (adx + ady) + OCTILE_DIAG_DELTA * (adx if adx < ady else ady)
+                    else:
+                        h_val = hypot(gx - nx, gy - ny)
+                    heappush(open_heap, (tentative_g + h_val, tentative_g, n_idx))
+
+        raw_path: list[CellCoord] = []
+        if found:
+            trace = goal_idx
+            while trace != -1:
+                raw_path.append((trace % w, trace // w))
+                trace = came_from[trace]
+        raw_path.reverse()
+        return found, raw_path, nodes_expanded
 
     def plan(
         self,
@@ -352,75 +493,7 @@ class OccupancyGridPlanner:
                 reason="",
             )
 
-        w = self.width
-        h = self.height
-        total_cells = w * h
-        blocked = grid.ravel().tolist()
-
-        start_idx = sy * w + sx
-        goal_idx = gy * w + gx
-
-        inf = float("inf")
-        g_score = [inf] * total_cells
-        came_from = [-1] * total_cells
-        closed = bytearray(total_cells)
-
-        g_score[start_idx] = 0.0
-        use_octile = active_heuristic == "octile"
-        hypot = math.hypot
-
-        if use_octile:
-            dx0 = abs(gx - sx)
-            dy0 = abs(gy - sy)
-            h0 = (dx0 + dy0) + OCTILE_DIAG_DELTA * (dx0 if dx0 < dy0 else dy0)
-        else:
-            h0 = hypot(gx - sx, gy - sy)
-
-        # Tie-break on deterministic cell index so replanning stays reproducible.
-        open_heap: list[tuple[float, float, int]] = [(h0, 0.0, start_idx)]
-        heappush = heapq.heappush
-        heappop = heapq.heappop
-
-        nodes_expanded = 0
-        found = False
-
-        while open_heap:
-            _, cur_g, cur_idx = heappop(open_heap)
-            if closed[cur_idx]:
-                continue
-            closed[cur_idx] = 1
-            nodes_expanded += 1
-
-            if cur_idx == goal_idx:
-                found = True
-                break
-
-            cx = cur_idx % w
-            cy = cur_idx // w
-
-            for dx, dy, step_cost in NEIGHBORS_8:
-                nx = cx + dx
-                ny = cy + dy
-                if nx < 0 or nx >= w or ny < 0 or ny >= h:
-                    continue
-                n_idx = ny * w + nx
-                if closed[n_idx] or blocked[n_idx]:
-                    continue
-                # Prevent diagonal moves from cutting across obstacle corners.
-                if dx != 0 and dy != 0 and (blocked[cy * w + nx] or blocked[ny * w + cx]):
-                    continue
-
-                tentative_g = cur_g + step_cost
-                if tentative_g < g_score[n_idx]:
-                    g_score[n_idx] = tentative_g
-                    came_from[n_idx] = cur_idx
-                    if use_octile:
-                        adx = gx - nx if gx >= nx else nx - gx
-                        ady = gy - ny if gy >= ny else ny - gy
-                        h_val = (adx + ady) + OCTILE_DIAG_DELTA * (adx if adx < ady else ady)
-                    else:
-                        h_val = hypot(gx - nx, gy - ny)
-                    heappush(open_heap, (tentative_g + h_val, tentative_g, n_idx))
+        found, raw_path, nodes_expanded = self._search(grid, start, goal, active_heuristic)
 
         if not found:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -436,13 +509,6 @@ class OccupancyGridPlanner:
                 inflation_radius=effective_radius,
                 reason="No collision-free path exists between start and goal",
             )
-
-        raw_path: list[CellCoord] = []
-        trace = goal_idx
-        while trace != -1:
-            raw_path.append((trace % w, trace // w))
-            trace = came_from[trace]
-        raw_path.reverse()
 
         smoothed_path = self.smooth_path(raw_path, use_inflation=use_inflation)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
