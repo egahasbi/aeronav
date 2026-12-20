@@ -777,3 +777,160 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Planar arm planner panel */
+.arm-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+
+.arm-canvas-box {
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-paper);
+  padding: 0.5rem;
+}
+
+.arm-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 70vh;
+  aspect-ratio: 1 / 1;
+}
+
+.arm-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.arm-axis {
+  stroke: var(--border-hairline);
+  stroke-width: 0.01;
+}
+
+.arm-reach {
+  fill: none;
+  stroke: var(--border-control);
+  stroke-width: 0.01;
+  stroke-dasharray: 0.06 0.05;
+}
+
+.arm-obstacle {
+  fill: var(--alert-crimson-tint);
+  stroke: var(--alert-crimson);
+  stroke-width: 0.02;
+}
+
+.arm-waypoint {
+  fill: none;
+  stroke: var(--accent-teal);
+  stroke-opacity: 0.22;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arm-trace {
+  fill: none;
+  stroke: var(--accent-teal);
+  stroke-width: 0.03;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arm-ghost {
+  fill: none;
+  stroke-opacity: 0.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arm-ghost-start {
+  stroke: var(--warn-amber);
+}
+
+.arm-ghost-goal {
+  stroke: var(--accent-teal);
+}
+
+.arm-link {
+  fill: none;
+  stroke: var(--ink-primary);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arm-joint {
+  fill: var(--bg-surface);
+  stroke: var(--ink-primary);
+  stroke-width: 0.015;
+}
+
+.arm-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.arm-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.arm-swatch {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid var(--ink-primary);
+  border-radius: var(--radius-xs);
+}
+
+.arm-swatch.is-start {
+  border-color: var(--warn-amber);
+}
+
+.arm-swatch.is-goal,
+.arm-swatch.is-trace {
+  border-color: var(--accent-teal);
+}
+
+.arm-swatch.is-obstacle {
+  border-color: var(--alert-crimson);
+  background: var(--alert-crimson-tint);
+}
+
+.arm-stats {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 1rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+}
+
+.arm-stats dt {
+  color: var(--ink-muted);
+}
+
+.arm-stats dd {
+  margin: 0;
+  color: var(--ink-primary);
+}
+
+@media (min-width: 1120px) {
+  .arm-layout {
+    grid-template-columns: minmax(0, 1.3fr) minmax(320px, 0.9fr);
+    gap: 1.25rem;
+  }
+}
+

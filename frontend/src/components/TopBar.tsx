@@ -13,6 +13,7 @@ const TABS: { id: ActiveTab; label: string }[] = [
   { id: "mission", label: "Flight & Planner" },
   { id: "perception", label: "Vision & Obstacles" },
   { id: "ros2", label: "ROS 2 & PX4" },
+  { id: "arm", label: "Arm Planner" },
 ];
 
 export function TopBar({

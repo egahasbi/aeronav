@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/client";
+import { ArmPlannerPanel } from "./components/ArmPlannerPanel";
 import { MavlinkInspector } from "./components/MavlinkInspector";
 import { MissionCanvas } from "./components/MissionCanvas";
 import { NavigationControls } from "./components/NavigationControls";
@@ -262,6 +263,12 @@ export function App() {
         {activeTab === "ros2" && (
           <div id="panel-ros2" role="tabpanel" aria-labelledby="tab-ros2">
             <Ros2TopologyTab />
+          </div>
+        )}
+
+        {activeTab === "arm" && (
+          <div id="panel-arm" role="tabpanel" aria-labelledby="tab-arm">
+            <ArmPlannerPanel />
           </div>
         )}
       </main>

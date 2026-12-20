@@ -1,4 +1,6 @@
 import type {
+  ArmPlanRequest,
+  ArmPlanResponse,
   GridCell,
   HealthResponse,
   MissionConfigPatch,
@@ -100,6 +102,18 @@ export const api = {
     link.remove();
     URL.revokeObjectURL(url);
     return text;
+  },
+
+  getArmDemoScene(seed: number): Promise<ArmPlanRequest> {
+    return requestJson<ArmPlanRequest>(`/api/arm/demo-scene?seed=${encodeURIComponent(seed)}`);
+  },
+
+  planArm(scene: ArmPlanRequest): Promise<ArmPlanResponse> {
+    return requestJson<ArmPlanResponse>("/api/arm/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(scene),
+    });
   },
 
   getPerceptionSamples(): Promise<PerceptionSamplesResponse> {

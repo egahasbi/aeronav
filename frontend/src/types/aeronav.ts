@@ -2,7 +2,7 @@ export type HeuristicType = "octile" | "euclidean";
 export type PerceptionMode = "opencv_contour" | "yolo_onnx";
 export type FlightState = "IDLE" | "RUNNING" | "PAUSED" | "REACHED" | "FAILSAFE_HOVER";
 export type CanvasTool = "add_obstacle" | "erase_obstacle" | "set_start" | "set_goal";
-export type ActiveTab = "mission" | "perception" | "ros2";
+export type ActiveTab = "mission" | "perception" | "ros2" | "arm";
 
 export interface GridCell {
   x: number;
@@ -138,4 +138,58 @@ export interface HealthResponse {
   sim_tick: number;
   flight_state: FlightState;
   rss_mb: number | null;
+  planner_backend: "python" | "cpp";
+  arm_planner_available: boolean;
+}
+
+// ---- Planar 3-link arm (RRT-Connect, C++ aeronav_core) ----
+
+export interface ArmCircle {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export interface ArmRect {
+  x_min: number;
+  y_min: number;
+  x_max: number;
+  y_max: number;
+}
+
+/** Scene + joint-space start/goal in radians, as accepted by POST /api/arm/plan. */
+export interface ArmPlanRequest {
+  link_lengths: number[];
+  base: number[];
+  link_radius: number;
+  joint_min: number[];
+  joint_max: number[];
+  circles: ArmCircle[];
+  rects: ArmRect[];
+  start: number[];
+  goal: number[];
+  seed: number;
+  max_iterations: number;
+  step_size: number;
+  edge_resolution: number;
+  smoothing_iterations: number;
+}
+
+export type ArmStatus =
+  | "success"
+  | "invalid_input"
+  | "start_in_collision"
+  | "goal_in_collision"
+  | "max_iterations";
+
+export interface ArmPlanResponse {
+  found: boolean;
+  status: ArmStatus;
+  path: number[][];
+  /** Per waypoint: base, joint 1, joint 2 and tip as [x, y]. */
+  link_points: number[][][];
+  iterations: number;
+  tree_nodes: number;
+  plan_ms: number;
+  path_length_rad: number;
 }
