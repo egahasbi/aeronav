@@ -13,7 +13,7 @@ import numpy as np
 import numpy.typing as npt
 
 try:  # Optional C++17 core (cpp/); the pure-Python planner below is the fallback.
-    import aeronav_core
+    import aeronav_core as aeronav_core  # explicit re-export (used by app.arm)
 
     CPP_AVAILABLE = True
 except ImportError:  # pragma: no cover - exercised when the extension is not built

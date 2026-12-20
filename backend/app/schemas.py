@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+import math
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 HeuristicType = Literal["octile", "euclidean"]
 PerceptionMode = Literal["opencv_contour", "yolo_onnx"]
@@ -172,3 +173,70 @@ class HealthResponse(BaseModel):
     flight_state: FlightState
     rss_mb: float | None = None
     planner_backend: Literal["python", "cpp"] = "python"
+    arm_planner_available: bool = False
+
+
+# --------------------------------------------------------------------- planar arm (RRT-Connect)
+
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+Vec2 = Annotated[list[Finite], Field(min_length=2, max_length=2)]
+Vec3 = Annotated[list[Finite], Field(min_length=3, max_length=3)]
+ArmStatus = Literal[
+    "success", "invalid_input", "start_in_collision", "goal_in_collision", "max_iterations"
+]
+
+
+class ArmCircle(BaseModel):
+    x: Finite
+    y: Finite
+    radius: float = Field(ge=0.0, le=10.0, allow_inf_nan=False)
+
+
+class ArmRect(BaseModel):
+    x_min: Finite
+    y_min: Finite
+    x_max: Finite
+    y_max: Finite
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.x_min > self.x_max or self.y_min > self.y_max:
+            raise ValueError("rect requires x_min <= x_max and y_min <= y_max")
+        return self
+
+
+class ArmPlanRequest(BaseModel):
+    """A planar 3-link arm scene plus a joint-space start/goal (radians)."""
+
+    link_lengths: Vec3 = Field(default_factory=lambda: [1.0, 0.8, 0.5])
+    base: Vec2 = Field(default_factory=lambda: [0.0, 0.0])
+    link_radius: float = Field(default=0.05, ge=0.0, le=1.0, allow_inf_nan=False)
+    joint_min: Vec3 = Field(default_factory=lambda: [-math.pi] * 3)
+    joint_max: Vec3 = Field(default_factory=lambda: [math.pi] * 3)
+    circles: list[ArmCircle] = Field(default_factory=list, max_length=64)
+    rects: list[ArmRect] = Field(default_factory=list, max_length=64)
+    start: Vec3
+    goal: Vec3
+    seed: int = Field(default=1, ge=0, le=2**32 - 1)
+    max_iterations: int = Field(default=5000, ge=0, le=20000)
+    step_size: float = Field(default=0.3, gt=0.0, le=1.0, allow_inf_nan=False)
+    edge_resolution: float = Field(default=0.02, ge=0.005, le=0.2, allow_inf_nan=False)
+    smoothing_iterations: int = Field(default=200, ge=0, le=2000)
+
+    @field_validator("link_lengths")
+    @classmethod
+    def _positive_lengths(cls, v: list[float]) -> list[float]:
+        if any(length <= 0.0 or length > 10.0 for length in v):
+            raise ValueError("each link length must be in (0, 10]")
+        return v
+
+
+class ArmPlanResponse(BaseModel):
+    found: bool
+    status: ArmStatus
+    path: list[list[float]]  # joint-space waypoints (radians), start .. goal
+    link_points: list[list[list[float]]]  # per waypoint: base, joint 1, joint 2, tip as [x, y]
+    iterations: int
+    tree_nodes: int
+    plan_ms: float
+    path_length_rad: float  # Euclidean joint-space length of the returned path

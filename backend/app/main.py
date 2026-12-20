@@ -7,14 +7,26 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from app import arm
 from app.config import settings
 from app.perception import SAMPLE_SCENES, PerceptionPipeline
 from app.schemas import (
+    ArmPlanRequest,
+    ArmPlanResponse,
     HealthResponse,
     InjectObstaclesRequest,
     MissionConfigUpdate,
@@ -131,6 +143,7 @@ async def health() -> HealthResponse:
         flight_state=simulator.flight_state,
         rss_mb=_current_rss_mb(),
         planner_backend=simulator.planner.backend,
+        arm_planner_available=arm.ARM_AVAILABLE,
     )
 
 
@@ -196,6 +209,32 @@ async def update_waypoints(payload: WaypointsUpdateRequest) -> SimulationSnapsho
     snap = simulator.update_waypoints(start=start, goal=goal)
     await ws_manager.broadcast_json(snap.model_dump(mode="json"))
     return snap
+
+
+_arm_lock = asyncio.Semaphore(1)  # one CPU-bound arm plan at a time on the 1-core container
+
+
+def _require_arm() -> None:
+    if not arm.ARM_AVAILABLE:
+        raise HTTPException(status_code=503, detail=arm.UNAVAILABLE_MESSAGE)
+
+
+@app.get("/api/arm/demo-scene", response_model=ArmPlanRequest)
+async def arm_demo_scene(seed: int = Query(default=0, ge=0, le=2**32 - 1)) -> ArmPlanRequest:
+    _require_arm()
+    async with _arm_lock:
+        return await asyncio.to_thread(arm.generate_demo_scene, seed)
+
+
+@app.post("/api/arm/plan", response_model=ArmPlanResponse)
+async def arm_plan(payload: ArmPlanRequest) -> ArmPlanResponse:
+    _require_arm()
+    try:
+        scene = arm.build_scene(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    async with _arm_lock:
+        return await asyncio.to_thread(arm.plan_arm, payload, scene)
 
 
 @app.get("/api/mission/qgc-plan")
