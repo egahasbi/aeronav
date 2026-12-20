@@ -94,7 +94,7 @@ Measured on one Windows 11 machine (Intel64 Family 6 Model 140), Python 3.12.10,
 | 100x100 | Python | 15.138 ms / 19.163 ms | 15.799 ms / 19.148 ms |
 | 100x100 | C++ (`aeronav_core`) | 0.729 ms / 0.908 ms | 0.708 ms / 0.760 ms |
 
-Speedup at p50 (plan / replan): 20.0x / 25.3x on 50x50 and 20.8x / 22.3x on 100x100, with identical paths. Runtime RSS of the benchmark process with the extension loaded was 85.5 MB on this machine. The 256 MB container check runs in CI (`docker-smoke` job: builds the multi-stage image, runs it with `--memory=256m`, exercises planning and perception, and fails if `/health` RSS reaches 256 MB); its figure is in that job's log and is not reproduced here.
+Speedup at p50 (plan / replan): 20.0x / 25.3x on 50x50 and 20.8x / 22.3x on 100x100, with identical paths. Runtime RSS of the benchmark process with the extension loaded was 85.5 MB on this machine. The 256 MB container check runs in CI (`docker-smoke` job: builds the multi-stage image, confirms no compiler is in the runtime image, runs it with `--memory=256m`, exercises replanning and the three OpenCV perception samples, and fails if `/health` RSS reaches 256 MB). On the GitHub-hosted runner (run 50575181853) the container reported `planner_backend=cpp`, `/health` RSS 111.65 MB (process RSS from `/proc`), `docker stats` 68.32 MiB / 256 MiB, and was not OOM-killed. The two memory figures measure different things (process RSS includes shared mapped pages; cgroup usage does not), and neither includes the optional YOLO ONNX model.
 
 Everything above is software simulation; no real robot or flight hardware is involved.
 
