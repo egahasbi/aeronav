@@ -30,6 +30,13 @@ backend/models/*.onnx.part
 *.onnx
 *.pt
 
+# C++ build artifacts
+cpp/build/
+cpp/_skbuild/
+*.pyd
+*.so
+*.obj
+
 # Local exported QGroundControl mission plans
 *.plan
 
