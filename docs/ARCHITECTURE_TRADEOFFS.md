@@ -95,4 +95,27 @@ Only the work that dominates `plan()` moved: the A* search loop, supercover line
 The C++ search copies the Python heap ordering `(f, g, cell index)`, the neighbour order, the corner-cutting rule and the IEEE-754 arithmetic (`sqrt(2) - 2` octile constant, same operation order). `-ffp-contract=off` stops GCC/Clang from fusing multiply-adds on hardware that has FMA. With the octile heuristic this yields identical expansion order, so raw path, smoothed path and `nodes_expanded` match bit for bit, which makes regressions easy to see. The Euclidean heuristic uses `hypot`, whose last bit can differ between CPython and the platform libm; for it, the tests assert equal optimal cost rather than an identical path.
 
 ### What this does not claim
-The speedup is a software-simulation measurement on a grid planner; it says nothing about real vehicle or robot-arm performance. Stage 2 additions (Eigen for kinematics, RRT-Connect for joint-space arm planning) will get their own rationale here when they are built.
+The speedup is a software-simulation measurement on a grid planner; it says nothing about real vehicle or robot-arm performance. The arm benchmark is likewise a software-simulation measurement on randomly generated scenes of an idealised planar arm.
+
+## 7. C++ Arm Planning: Eigen, RRT-Connect, Sampled Collision Checking
+
+### Why a sampling planner here (and A* for the drone)
+The drone lives in a 2-D grid, where A* is optimal, deterministic and cheap. A 3-joint arm lives in a 3-D *configuration space* whose obstacles are curved, implicit shapes: there is no ready-made occupancy grid, and discretising it at useful resolution (for example 0.02 rad per axis is about 314 cells per axis, roughly 31 million cells) costs far more than it buys. Sampling-based planners only need a collision oracle, so they scale to joint spaces where grids do not (6-DoF industrial arms are the motivating case; this code is 3-DoF planar).
+
+### Why RRT-Connect (vs RRT, RRT*, PRM)
+- **Bidirectional growth** from start and goal with a greedy `connect` step finds paths in tens to a few hundred iterations on these scenes (mean about 115 on the benchmark set); plain RRT needs far more.
+- **Single query, no precomputation** matches a UI where the obstacles change each request, which rules out PRM-style roadmaps.
+- **RRT\*** would converge to optimal paths but is slower per query and its cost (rewiring over a nearest-neighbour set) buys little for a first feasible path; we instead apply cheap **random-shortcut smoothing**, which removes most detours.
+- Trade-off accepted: paths are feasible, not optimal, and the planner is probabilistically complete only. When the start and goal lie in disconnected pieces of free configuration space it burns its whole iteration budget and returns `max_iterations`; it cannot say "impossible".
+
+### Why Eigen
+Fixed-size `Matrix<double,3,1>` joint vectors and `Vector2d` points compile to unrolled, stack-allocated arithmetic with no heap traffic, and the expressions (interpolation `a + (b - a) * t`, norms, limit checks via `.array()`) read like the maths. It is header-only, so it adds nothing to the runtime image: CMake only *downloads* the headers and defines an interface target, deliberately without `add_subdirectory()` on Eigen's own project, because its install rules would otherwise copy Eigen's headers into the Python wheel (observed: wheel grew from 82 KB to 1.98 MB). Nearest-neighbour lookup is a linear scan over the tree, which is the honest choice at tens to thousands of nodes; a k-d tree would only pay off at far larger trees.
+
+### Collision model and what is (not) guaranteed
+Links are capsules (segment plus radius). Circle checks are point-to-segment distance against `r + link_radius`; rectangle checks are segment-to-rectangle distance (endpoint-inside test plus segment-to-edge distances); links 0 and 2 are tested against each other for self collision. Edges are checked at a fixed joint-space spacing, so the guarantee is *collision-free at that sampling resolution*, not continuously. On the 100 benchmark scenes one solved path clipped an obstacle by 0.18 mm when re-sampled twice as densely. A rigorous continuous guarantee needs either a Lipschitz clearance margin (inflate by about `sqrt(3) * (resolution / 2) * reach`, about 0.04 m here, nearly as large as the link radius) or conservative advancement; both were left out to keep the planner simple, and `edge_resolution` is exposed so the trade-off can be tuned.
+
+### Reproducibility
+`std::uniform_real_distribution` is not specified bit-for-bit across standard libraries, so uniform samples are built directly from `std::mt19937_64` output (top 53 bits). The same seed therefore draws the same random configurations on MSVC, libstdc++ and libc++; the results can still differ in the last bits through `sin`/`cos` in forward kinematics, so cross-platform path equality is not asserted, only same-platform reproducibility.
+
+### Scene generator choice
+Early random scenes placed obstacles from 0.6 m out and only 10 of the first 20 seeds were solvable: link 1 is rigid, so an obstacle inside its sweep radius splits joint 1's range into disconnected pieces. The benchmark generator now places obstacles beyond that radius, which raised the solved fraction to 84 / 100. This filters scenes by geometry only, not by running the planner, so the reported solve rate is not biased toward easy cases by construction.

@@ -27,6 +27,7 @@ BACKEND_DIR = PROJECT_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app import arm as arm_service  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.localisation import (  # noqa: E402
     EkfLocaliser2D,
@@ -142,6 +143,57 @@ def bench_astar_backends(grid_size: int, iterations: int) -> dict[str, Any]:
         py["dynamic_replan_p50_ms"] / max(cpp["dynamic_replan_p50_ms"], 1e-9), 1
     )
     return result
+
+
+def bench_arm(scenes: int = 100) -> dict[str, Any]:
+    """RRT-Connect on seeded random planar 3-link arm scenes (C++ only; None if not built)."""
+    if not arm_service.ARM_AVAILABLE:
+        return {"available": False}
+
+    solved_ms: list[float] = []
+    all_ms: list[float] = []
+    waypoints: list[int] = []
+    iterations: list[int] = []
+    invalid = 0
+    clipped_when_finer = 0
+    for seed in range(scenes):
+        req = arm_service.generate_demo_scene(seed)
+        scene = arm_service.build_scene(req)
+        res = arm_service.plan_arm(req, scene)
+        all_ms.append(res.plan_ms)
+        if not res.found:
+            continue
+        solved_ms.append(res.plan_ms)
+        waypoints.append(len(res.path))
+        iterations.append(res.iterations)
+        # Independent Python interpolation at the planner's resolution: this is the guarantee.
+        for a, b in zip(res.path[:-1], res.path[1:], strict=True):
+            steps = max(1, math.ceil(math.dist(a, b) / req.edge_resolution))
+            for i in range(steps + 1):
+                q = [x + (y - x) * i / steps for x, y in zip(a, b, strict=True)]
+                if scene.in_collision(q):
+                    invalid += 1
+        # Informational: sub-sample clipping shows up when sampling twice as densely.
+        if not all(
+            scene.edge_free(a, b, req.edge_resolution / 2)
+            for a, b in zip(res.path[:-1], res.path[1:], strict=True)
+        ):
+            clipped_when_finer += 1
+    assert invalid == 0, f"{invalid} sampled arm configurations were in collision"
+
+    return {
+        "available": True,
+        "scenes": scenes,
+        "solved": len(solved_ms),
+        "paths_verified_at_planner_resolution": len(solved_ms),
+        "paths_clipping_at_half_spacing": clipped_when_finer,
+        "solved_p50_ms": round(percentile(solved_ms, 50), 3),
+        "solved_p95_ms": round(percentile(solved_ms, 95), 3),
+        "all_p50_ms": round(percentile(all_ms, 50), 3),
+        "all_p95_ms": round(percentile(all_ms, 95), 3),
+        "mean_waypoints": round(statistics.mean(waypoints), 2) if waypoints else 0.0,
+        "mean_iterations": round(statistics.mean(iterations), 1) if iterations else 0.0,
+    }
 
 
 def bench_ekf(steps: int = 2000) -> dict[str, float]:
@@ -319,6 +371,25 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"{grid['plan_p50_speedup']}x / {grid['dynamic_replan_p50_speedup']}x "
                 f"(paths identical: {grid['paths_identical']}) |"
             )
+    arm = report["arm_rrt_connect"]
+    if arm["available"]:
+        rows.append(
+            f"| Planar 3-link arm RRT-Connect (C++, {arm['scenes']} seeded scenes) | "
+            f"Solved scenes (paths re-checked by independent sampling) | "
+            f"{arm['solved']}/{arm['scenes']} "
+            f"({arm['paths_verified_at_planner_resolution']} verified, "
+            f"{arm['paths_clipping_at_half_spacing']} clip at 2x denser sampling) |"
+        )
+        rows.append(
+            f"| Planar 3-link arm RRT-Connect (C++) | Plan time, solved scenes p50 / p95 | "
+            f"{arm['solved_p50_ms']} ms / {arm['solved_p95_ms']} ms |"
+        )
+        rows.append(
+            f"| Planar 3-link arm RRT-Connect (C++) | Plan time, all scenes p50 / p95 | "
+            f"{arm['all_p50_ms']} ms / {arm['all_p95_ms']} ms |"
+        )
+    else:
+        rows.append("| Planar 3-link arm RRT-Connect | Plan time | not built |")
     rows += [
         (
             f"| 2D EKF Localiser | Predict + update throughput | "
@@ -353,6 +424,7 @@ def main() -> None:
     report: dict[str, Any] = {
         "astar_50x50": bench_astar_backends(50, iterations=80),
         "astar_100x100": bench_astar_backends(100, iterations=40),
+        "arm_rrt_connect": bench_arm(scenes=100),
         "ekf": bench_ekf(steps=2000),
         "mavlink_v2": bench_mavlink(messages=2000),
         "perception_opencv": bench_perception(repeats=10),

@@ -67,12 +67,13 @@ All figures below were measured directly by running `python scripts/benchmark.py
 
 ## C++ Core (`cpp/`, optional)
 
-`cpp/` holds `aeronav_core`, a C++17 port of the grid A* hot path (8-connected search, supercover line of sight, string-pulling smoothing) exposed to Python with pybind11. `backend/app/planner.py` uses it automatically when `import aeronav_core` succeeds and falls back to the original pure-Python search otherwise. Force a backend with `AERONAV_PLANNER_BACKEND=auto|cpp|python` (`cpp` fails loudly if the extension is not built). `/health` reports the active `planner_backend`.
+`cpp/` holds `aeronav_core`, a C++17 library exposed to Python with pybind11. It contains a port of the grid A* hot path (8-connected search, supercover line of sight, string-pulling smoothing) and a planar-arm motion planner (below). `backend/app/planner.py` uses it automatically when `import aeronav_core` succeeds and falls back to the original pure-Python search otherwise. Force a backend with `AERONAV_PLANNER_BACKEND=auto|cpp|python` (`cpp` fails loudly if the extension is not built). `/health` reports the active `planner_backend`.
 
 The port is exact, not approximate: with the octile heuristic the C++ and Python planners return identical raw paths, smoothed paths and node counts (checked on 200 seeded random grids in `backend/tests/test_planner_backends.py` and again by the benchmark before it times anything). Obstacle inflation stays in OpenCV (`cv2.dilate`).
 
 ```bash
-# Python extension (needs a C++17 compiler; scikit-build-core pulls in CMake, Ninja, pybind11)
+# Python extension (needs a C++17 compiler; scikit-build-core pulls in CMake, Ninja, pybind11;
+# CMake downloads header-only Eigen 3.4.0 unless a system Eigen is found)
 pip install ./cpp
 
 # C++ unit tests (GoogleTest) and native micro-benchmark
@@ -95,6 +96,25 @@ Measured on one Windows 11 machine (Intel64 Family 6 Model 140), Python 3.12.10,
 | 100x100 | C++ (`aeronav_core`) | 0.729 ms / 0.908 ms | 0.708 ms / 0.760 ms |
 
 Speedup at p50 (plan / replan): 20.0x / 25.3x on 50x50 and 20.8x / 22.3x on 100x100, with identical paths. Runtime RSS of the benchmark process with the extension loaded was 85.5 MB on this machine. The 256 MB container check runs in CI (`docker-smoke` job: builds the multi-stage image, confirms no compiler is in the runtime image, runs it with `--memory=256m`, exercises replanning and the three OpenCV perception samples, and fails if `/health` RSS reaches 256 MB). On the GitHub-hosted runner (run 50575181853) the container reported `planner_backend=cpp`, `/health` RSS 111.65 MB (process RSS from `/proc`), `docker stats` 68.32 MiB / 256 MiB, and was not OOM-killed. The two memory figures measure different things (process RSS includes shared mapped pages; cgroup usage does not), and neither includes the optional YOLO ONNX model.
+
+### Planar 3-link arm: RRT-Connect in joint space (Stage 2)
+
+The same extension also plans motion for a **planar 3-link arm** in joint space (`cpp/include/aeronav/arm.hpp`): Eigen forward kinematics, capsule links checked against circular and rectangular obstacles (plus link 0 vs link 2 self-collision), RRT-Connect with random-shortcut smoothing, and a seeded RNG (`std::mt19937_64` with our own uniform mapping, so a seed reproduces the same path across compilers). It is exposed as `aeronav_core.ArmScene`, as `POST /api/arm/plan` and `GET /api/arm/demo-scene?seed=N` (HTTP 503 when the extension is not built; there is no Python fallback for the arm), and as the **Arm Planner** tab in the console, which animates the planned motion with the arm, obstacles, start/goal poses and end-effector trace.
+
+Collision checking is sampled: every edge of the returned path is checked at a fixed joint-space spacing (`edge_resolution`, default 0.02 rad), and the tests re-check paths with an independent interpolation loop at that spacing. Clipping smaller than that spacing can go undetected; see the benchmark table.
+
+Measured on the same machine and build as above, over 100 seeded random scenes (`seed` 0-99, `generate_demo_scene` in `backend/app/arm.py`: 2-4 circles and 1-2 rectangles placed beyond the first link's sweep, random collision-free start and goal at least 1 rad apart, 5000-iteration budget, step 0.3 rad):
+
+| Metric | Result |
+| --- | --- |
+| Scenes solved | 84 / 100 |
+| Plan time, solved scenes, p50 / p95 | 5.617 ms / 17.312 ms |
+| Plan time, all scenes (failures spend the full budget), p50 / p95 | 6.770 ms / 34.514 ms |
+| Mean RRT iterations / waypoints (solved) | 114.7 / 3.31 |
+| Solved paths collision-free at the planner's sampling | 84 / 84 (independent Python re-check) |
+| Solved paths that clip when sampled 2x more densely | 1 / 84 (0.18 mm overlap against a 50 mm link radius) |
+
+The 16 unsolved scenes were retried with 4x the iterations and three different planner seeds and none were solved, which is consistent with those scenes being infeasible for this joint-limited arm (for example, joint 1 cannot wrap past +/-pi), but that was not proven. Timings vary run to run (a second run gave 5.197 ms / 18.526 ms for solved scenes).
 
 Everything above is software simulation; no real robot or flight hardware is involved.
 

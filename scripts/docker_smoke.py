@@ -78,6 +78,20 @@ def main() -> int:
             form={"mode": "opencv_contour", "sample_id": sample},
         )
 
+    if args.expect_backend == "cpp":
+        if not health.get("arm_planner_available"):
+            print("FAIL: arm planner should be available with the cpp backend", file=sys.stderr)
+            return 1
+        scene = call(base, "GET", "/api/arm/demo-scene?seed=3")
+        plan = call(base, "POST", "/api/arm/plan", scene)
+        print(
+            f"arm status={plan['status']} waypoints={len(plan['path'])} "
+            f"plan_ms={plan['plan_ms']:.2f}"
+        )
+        if not plan["found"]:
+            print("FAIL: arm planner did not solve the seed-3 demo scene", file=sys.stderr)
+            return 1
+
     health = call(base, "GET", "/health")
     rss = health.get("rss_mb")
     print(f"rss_mb={rss}")
