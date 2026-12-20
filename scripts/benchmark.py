@@ -37,7 +37,7 @@ from app.localisation import (  # noqa: E402
 from app.main import app  # noqa: E402
 from app.mavlink_codec import MavlinkV2Codec  # noqa: E402
 from app.perception import PerceptionPipeline  # noqa: E402
-from app.planner import OccupancyGridPlanner  # noqa: E402
+from app.planner import CPP_AVAILABLE, OccupancyGridPlanner  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 
@@ -53,9 +53,14 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (idx - lo)
 
 
-def bench_astar(grid_size: int, iterations: int = 80) -> dict[str, float]:
+def build_astar_planner(grid_size: int, backend: str) -> OccupancyGridPlanner:
     planner = OccupancyGridPlanner(
-        width=grid_size, height=grid_size, cell_size_m=0.5, inflation_radius=1, heuristic="octile"
+        width=grid_size,
+        height=grid_size,
+        cell_size_m=0.5,
+        inflation_radius=1,
+        heuristic="octile",
+        backend=backend,
     )
     # Build two staggered walls forcing multi-turn detours.
     wall1 = int(grid_size * 0.35)
@@ -64,6 +69,11 @@ def bench_astar(grid_size: int, iterations: int = 80) -> dict[str, float]:
         planner.set_obstacle(wall1, y, True)
     for y in range(int(grid_size * 0.28), int(grid_size * 0.88)):
         planner.set_obstacle(wall2, y, True)
+    return planner
+
+
+def bench_astar(grid_size: int, iterations: int = 80, backend: str = "python") -> dict[str, float]:
+    planner = build_astar_planner(grid_size, backend)
 
     start = (2, 2)
     goal = (grid_size - 3, grid_size - 3)
@@ -98,6 +108,40 @@ def bench_astar(grid_size: int, iterations: int = 80) -> dict[str, float]:
         "dynamic_replan_p95_ms": round(percentile(replan_times, 95), 3),
         "mean_nodes_expanded": round(statistics.mean(nodes_list), 1),
     }
+
+
+def bench_astar_backends(grid_size: int, iterations: int) -> dict[str, Any]:
+    """Run the Python and C++ planners on the identical grid; C++ is None if not built."""
+    result: dict[str, Any] = {
+        "python": bench_astar(grid_size, iterations, "python"),
+        "cpp": None,
+        "paths_identical": None,
+        "plan_p50_speedup": None,
+        "dynamic_replan_p50_speedup": None,
+    }
+    if not CPP_AVAILABLE:
+        return result
+
+    # The two backends must agree on the result before their timings are comparable.
+    start, goal = (2, 2), (grid_size - 3, grid_size - 3)
+    ref = build_astar_planner(grid_size, "python").plan(start, goal)
+    got = build_astar_planner(grid_size, "cpp").plan(start, goal)
+    identical = (
+        ref.raw_path == got.raw_path
+        and ref.smoothed_path == got.smoothed_path
+        and ref.nodes_expanded == got.nodes_expanded
+    )
+    assert identical, f"C++ and Python planners disagree on the {grid_size}x{grid_size} benchmark"
+
+    cpp = bench_astar(grid_size, iterations, "cpp")
+    py = result["python"]
+    result["cpp"] = cpp
+    result["paths_identical"] = identical
+    result["plan_p50_speedup"] = round(py["plan_p50_ms"] / max(cpp["plan_p50_ms"], 1e-9), 1)
+    result["dynamic_replan_p50_speedup"] = round(
+        py["dynamic_replan_p50_ms"] / max(cpp["dynamic_replan_p50_ms"], 1e-9), 1
+    )
+    return result
 
 
 def bench_ekf(steps: int = 2000) -> dict[str, float]:
@@ -253,22 +297,29 @@ def render_markdown(report: dict[str, Any]) -> str:
     rows = [
         "| Subsystem | Metric | Measured Result |",
         "| --- | --- | --- |",
-        (
-            f"| A* Planner (50x50, r=1) | Full plan p50 / p95 | "
-            f"{a50['plan_p50_ms']} ms / {a50['plan_p95_ms']} ms |"
-        ),
-        (
-            f"| A* Planner (50x50, r=1) | Dynamic replan p50 / p95 | "
-            f"{a50['dynamic_replan_p50_ms']} ms / {a50['dynamic_replan_p95_ms']} ms |"
-        ),
-        (
-            f"| A* Planner (100x100, r=1) | Full plan p50 / p95 | "
-            f"{a100['plan_p50_ms']} ms / {a100['plan_p95_ms']} ms |"
-        ),
-        (
-            f"| A* Planner (100x100, r=1) | Dynamic replan p50 / p95 | "
-            f"{a100['dynamic_replan_p50_ms']} ms / {a100['dynamic_replan_p95_ms']} ms |"
-        ),
+    ]
+    for label, grid in (("50x50", a50), ("100x100", a100)):
+        for backend in ("python", "cpp"):
+            data = grid[backend]
+            name = "Python" if backend == "python" else "C++ (aeronav_core)"
+            if data is None:
+                rows.append(f"| A* Planner {label}, r=1, {name} | Full plan / replan | not built |")
+                continue
+            rows.append(
+                f"| A* Planner {label}, r=1, {name} | Full plan p50 / p95 | "
+                f"{data['plan_p50_ms']} ms / {data['plan_p95_ms']} ms |"
+            )
+            rows.append(
+                f"| A* Planner {label}, r=1, {name} | Dynamic replan p50 / p95 | "
+                f"{data['dynamic_replan_p50_ms']} ms / {data['dynamic_replan_p95_ms']} ms |"
+            )
+        if grid["cpp"] is not None:
+            rows.append(
+                f"| A* Planner {label}, r=1 | C++ speedup at p50 (plan / replan) | "
+                f"{grid['plan_p50_speedup']}x / {grid['dynamic_replan_p50_speedup']}x "
+                f"(paths identical: {grid['paths_identical']}) |"
+            )
+    rows += [
         (
             f"| 2D EKF Localiser | Predict + update throughput | "
             f"{ekf['ekf_steps_per_sec']:.1f} steps/sec |"
@@ -300,8 +351,8 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main() -> None:
     report: dict[str, Any] = {
-        "astar_50x50": bench_astar(50, iterations=80),
-        "astar_100x100": bench_astar(100, iterations=40),
+        "astar_50x50": bench_astar_backends(50, iterations=80),
+        "astar_100x100": bench_astar_backends(100, iterations=40),
         "ekf": bench_ekf(steps=2000),
         "mavlink_v2": bench_mavlink(messages=2000),
         "perception_opencv": bench_perception(repeats=10),
