@@ -1,0 +1,29 @@
+name: Build deploy image
+
+# Manual only. Builds the multi-stage image on a GitHub runner and uploads it as a workflow
+# artifact (docker save), so the 1 GB VPS never has to compile the C++ core. Deploy with:
+#   gh run download <run-id> -n aeronav-image
+#   gunzip -c aeronav-image.tar.gz | ssh <vps> docker load
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build image and upload as artifact
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t aeronav:latest .
+      - name: Save
+        run: docker save aeronav:latest | gzip > aeronav-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aeronav-image
+          path: aeronav-image.tar.gz
+          compression-level: 0
+          retention-days: 3
