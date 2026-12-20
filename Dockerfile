@@ -7,7 +7,18 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Slim Python 3.12 runtime (NO PyTorch, NO Ultralytics)
+# Stage 2: build the C++17 aeronav_core extension into a wheel. Compilers, CMake and the
+# pybind11 headers live only in this stage; the runtime image just installs the finished wheel.
+FROM python:3.12-slim AS core-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY cpp/ ./cpp/
+RUN pip wheel --no-deps --wheel-dir /wheels ./cpp
+
+# Stage 3: Slim Python 3.12 runtime (NO PyTorch, NO Ultralytics, NO compilers)
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -30,6 +41,10 @@ WORKDIR /app/backend
 
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Pre-built C++ planner core. Falls back to the pure-Python planner if it ever fails to import.
+COPY --from=core-builder /wheels /tmp/wheels
+RUN pip install --no-cache-dir --no-deps /tmp/wheels/*.whl && rm -rf /tmp/wheels
 
 COPY backend/app ./app
 COPY backend/assets ./assets

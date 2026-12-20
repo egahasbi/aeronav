@@ -36,6 +36,76 @@ jobs:
         working-directory: .
         run: python scripts/benchmark.py
 
+  cpp-core:
+    name: C++ Core (CMake, ctest) & Backend With Extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install toolchain and backend dependencies
+        run: pip install -r backend/requirements-dev.txt cmake ninja pybind11 scikit-build-core
+      - name: Configure C++ core (warnings as errors, GoogleTest)
+        run: cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAERONAV_BUILD_TESTS=ON
+      - name: Build C++ core
+        run: cmake --build cpp/build
+      - name: ctest
+        run: ctest --test-dir cpp/build --output-on-failure
+      - name: Native A* micro-benchmark
+        run: ./cpp/build/bench_astar
+      - name: Build and install the pybind11 extension
+        run: pip install ./cpp
+      - name: Confirm the extension is picked up
+        working-directory: backend
+        run: python -c "from app.planner import CPP_AVAILABLE; assert CPP_AVAILABLE"
+      - name: Ruff lint check (backend)
+        working-directory: backend
+        run: ruff check .
+      - name: Strict mypy type check
+        working-directory: backend
+        run: mypy app tests
+      - name: Pytest with C++ backend (auto)
+        working-directory: backend
+        run: pytest -v
+      - name: Pytest forcing the Python backend
+        working-directory: backend
+        env:
+          AERONAV_PLANNER_BACKEND: python
+        run: pytest -v
+      - name: Benchmark Python vs C++
+        run: python scripts/benchmark.py
+
+  docker-smoke:
+    name: Docker Image (multi-stage) 256 MB Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t aeronav:ci .
+      - name: Confirm no compilers in the runtime image
+        run: |
+          if docker run --rm --entrypoint sh aeronav:ci -c 'command -v gcc || command -v g++ || command -v cmake'; then
+            echo "compiler/cmake found in runtime image" && exit 1
+          fi
+      - name: Run container with a 256 MB limit
+        run: docker run -d --name aeronav-ci --memory=256m --memory-swap=256m -p 8000:8000 aeronav:ci
+      - name: Exercise planner and perception, check RSS
+        run: python scripts/docker_smoke.py http://127.0.0.1:8000 --expect-backend cpp --limit-mb 256
+      - name: Report container memory
+        if: always()
+        run: |
+          docker stats --no-stream --format 'container memory: {{.MemUsage}}' aeronav-ci | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "OOMKilled=$(docker inspect -f '{{.State.OOMKilled}}' aeronav-ci)"
+          test "$(docker inspect -f '{{.State.OOMKilled}}' aeronav-ci)" = "false"
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs aeronav-ci
+
   frontend:
     name: Frontend Typecheck & Production Build
     runs-on: ubuntu-latest
