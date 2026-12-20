@@ -116,6 +116,8 @@ Measured on the same machine and build as above, over 100 seeded random scenes (
 
 The 16 unsolved scenes were retried with 4x the iterations and three different planner seeds and none were solved, which is consistent with those scenes being infeasible for this joint-limited arm (for example, joint 1 cannot wrap past +/-pi), but that was not proven. Timings vary run to run (a second run gave 5.197 ms / 18.526 ms for solved scenes).
 
+The Linux CI runner (GitHub-hosted, run 50576560834) reproduced the same 84 / 100 solved scenes and the same single 2x-density clip, with solved-scene p50 / p95 of 4.560 ms / 13.053 ms. In the `docker-smoke` job the 256 MB container also solved the seed-3 demo scene through `POST /api/arm/plan` and then reported `/health` RSS 111.48 MB and `docker stats` 69.23 MiB / 256 MiB, with no OOM kill.
+
 Everything above is software simulation; no real robot or flight hardware is involved.
 
 ## Quick Start (Local Development)
