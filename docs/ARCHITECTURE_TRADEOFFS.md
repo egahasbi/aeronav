@@ -73,3 +73,26 @@ PX4 refuses to enter or remain in Offboard mode unless an external companion com
 1. Stream 20 continuous setpoints at 20 Hz (`PREFLIGHT_STREAM`) before requesting Offboard mode and Arming.
 2. Monitor a strict localization/heartbeat watchdog (`0.5 s` in ROS 2, `1.0 s` in UDP SITL).
 3. Immediately transition to `FAILSAFE_HOVER` holding the last known safe position if pose updates time out or the A* planner reports a completely blocked corridor.
+
+## 6. C++ Core (`cpp/`): pybind11, Memory Layout, Exact Parity
+
+### What moved to C++ and what did not
+Only the work that dominates `plan()` moved: the A* search loop, supercover line-of-sight, and string-pulling smoothing. Obstacle inflation stays in `cv2.dilate` (already native SIMD code), and bounds/occupied pre-checks plus the human-readable failure `reason` strings stay in Python, so `PlanResult` and every API response are unchanged. The pure-Python search is kept as a fallback and as the reference implementation the tests compare against.
+
+### Why pybind11 (vs ctypes, Cython, nanobind)
+- **ctypes** needs a hand-written C ABI and manual buffer/lifetime handling; a C++ API with `std::vector` and enums would be flattened to raw pointers.
+- **Cython** would add a third language and a generated-C step for what is a thin wrapper.
+- **nanobind** is smaller and faster to import, but pybind11 is a mature, familiar choice, has first-class NumPy support, and its CMake integration is trivial. The binding surface here is three functions, so the extra nanobind benefit is negligible.
+- Packaging uses **scikit-build-core** so `pip install ./cpp` drives the same CMake project that builds the GoogleTest suite; there is one build definition, not two.
+
+### Memory layout and allocation
+- The occupancy grid is a row-major `uint8` buffer (`y * width + x`). From Python it is passed as a C-contiguous NumPy array and read in place (zero copy); NumPy's default layout for `(height, width)` already matches.
+- `g`, `came_from` (`int32`) and `closed` are flat arrays indexed by cell, not per-node objects. The open list is a `std::vector` of 24-byte `{f, g, idx}` nodes used with `push_heap`/`pop_heap` (a binary heap with lazy deletion, as in the Python version).
+- All of that lives in a reusable `AStarWorkspace` (one per thread). Buffers are re-initialised per search but only ever grow, so after warm-up there is **no allocation inside the search loop**. Per-search initialisation is O(cells), the same as the Python reference; a generation-stamped array would remove it but is not worth the complexity at these grid sizes.
+- The search releases the GIL, so a threaded server is not blocked while a plan runs.
+
+### Exact parity as a design goal
+The C++ search copies the Python heap ordering `(f, g, cell index)`, the neighbour order, the corner-cutting rule and the IEEE-754 arithmetic (`sqrt(2) - 2` octile constant, same operation order). `-ffp-contract=off` stops GCC/Clang from fusing multiply-adds on hardware that has FMA. With the octile heuristic this yields identical expansion order, so raw path, smoothed path and `nodes_expanded` match bit for bit, which makes regressions easy to see. The Euclidean heuristic uses `hypot`, whose last bit can differ between CPython and the platform libm; for it, the tests assert equal optimal cost rather than an identical path.
+
+### What this does not claim
+The speedup is a software-simulation measurement on a grid planner; it says nothing about real vehicle or robot-arm performance. Stage 2 additions (Eigen for kinematics, RRT-Connect for joint-space arm planning) will get their own rationale here when they are built.

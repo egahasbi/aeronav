@@ -33,6 +33,7 @@ Note: AeroNav is validated in deterministic software simulation and automated te
 |                        v                                                |
 |  [FastAPI + Uvicorn (1 worker)]                                         |
 |    |-- planner.py       : 8-conn A*, disk inflation, LOS smoothing      |
+|    |     `-- aeronav_core (C++17, optional): grid A* via pybind11       |
 |    |-- localisation.py  : 2D EKF [x,y,vx,vy,yaw], GPS/VIO, loop closure |
 |    |-- mavlink_codec.py : pymavlink v20 binary encode/decode + .plan    |
 |    +-- perception.py    : cv2 contour + cv2.dnn ONNX (Semaphore(1))     |
@@ -63,6 +64,39 @@ All figures below were measured directly by running `python scripts/benchmark.py
 | YOLOv8n ONNX (`cv2.dnn`, 640x640, 1 thread) | CPU forward pass / peak process RSS | ~215 ms / 154.37 MB |
 | FastAPI `/health` (under perception load) | Responsiveness p50 / p95 (100 requests) | 0.650 ms / 2.207 ms |
 | Runtime Memory (RSS, Contour Mode) | Python + OpenCV + pymavlink + FastAPI + NumPy | 85.07 MB |
+
+## C++ Core (`cpp/`, optional)
+
+`cpp/` holds `aeronav_core`, a C++17 port of the grid A* hot path (8-connected search, supercover line of sight, string-pulling smoothing) exposed to Python with pybind11. `backend/app/planner.py` uses it automatically when `import aeronav_core` succeeds and falls back to the original pure-Python search otherwise. Force a backend with `AERONAV_PLANNER_BACKEND=auto|cpp|python` (`cpp` fails loudly if the extension is not built). `/health` reports the active `planner_backend`.
+
+The port is exact, not approximate: with the octile heuristic the C++ and Python planners return identical raw paths, smoothed paths and node counts (checked on 200 seeded random grids in `backend/tests/test_planner_backends.py` and again by the benchmark before it times anything). Obstacle inflation stays in OpenCV (`cv2.dilate`).
+
+```bash
+# Python extension (needs a C++17 compiler; scikit-build-core pulls in CMake, Ninja, pybind11)
+pip install ./cpp
+
+# C++ unit tests (GoogleTest) and native micro-benchmark
+cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAERONAV_BUILD_TESTS=ON
+cmake --build cpp/build
+ctest --test-dir cpp/build --output-on-failure
+```
+
+On Windows run those from an "x64 Native Tools" / `vcvars64.bat` shell. The Docker image builds the extension in a separate stage and installs only the finished wheel, so no compiler is present in the runtime image.
+
+### Measured: Python vs C++ A* (`python scripts/benchmark.py`)
+
+Measured on one Windows 11 machine (Intel64 Family 6 Model 140), Python 3.12.10, numpy 2.1.3, MSVC 14.44 toolset (VS 2022 Build Tools) in Release, single process, inflation radius 1, two staggered walls. Latencies are `plan()` wall-clock including smoothing; the replan row runs `replan_if_obstructed` after a single obstacle is dropped on the active path. Absolute numbers move with hardware and load; the Python figures here are slower than the older table above, which was captured in an earlier run.
+
+| Grid | Backend | Full plan p50 / p95 | Dynamic replan p50 / p95 |
+| --- | --- | --- | --- |
+| 50x50 | Python | 4.087 ms / 6.013 ms | 4.173 ms / 5.346 ms |
+| 50x50 | C++ (`aeronav_core`) | 0.204 ms / 0.278 ms | 0.165 ms / 0.205 ms |
+| 100x100 | Python | 15.138 ms / 19.163 ms | 15.799 ms / 19.148 ms |
+| 100x100 | C++ (`aeronav_core`) | 0.729 ms / 0.908 ms | 0.708 ms / 0.760 ms |
+
+Speedup at p50 (plan / replan): 20.0x / 25.3x on 50x50 and 20.8x / 22.3x on 100x100, with identical paths. Runtime RSS of the benchmark process with the extension loaded was 85.5 MB on this machine. The 256 MB container check runs in CI (`docker-smoke` job: builds the multi-stage image, runs it with `--memory=256m`, exercises planning and perception, and fails if `/health` RSS reaches 256 MB); its figure is in that job's log and is not reproduced here.
+
+Everything above is software simulation; no real robot or flight hardware is involved.
 
 ## Quick Start (Local Development)
 
@@ -168,6 +202,11 @@ pytest -v
 # Reproducible performance benchmark
 cd ..
 python scripts/benchmark.py
+
+# Optional C++ core: build, unit tests, then pytest with the extension
+cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build
+ctest --test-dir cpp/build --output-on-failure
+pip install ./cpp && (cd backend && pytest -v)
 
 # Frontend typecheck & production build
 cd frontend
