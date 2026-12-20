@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.25)
 project(aeronav_core VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -24,12 +24,38 @@ function(aeronav_enable_warnings target)
   endif()
 endfunction()
 
+# Eigen (header-only) for the arm kinematics. Prefer a system install, else download 3.4.0.
+# We deliberately do NOT add_subdirectory() Eigen's own CMake project: its install rules
+# would copy Eigen's headers into our wheel. SOURCE_SUBDIR points at a directory without a
+# CMakeLists.txt so FetchContent only downloads, and we define the header-only target here.
+include(FetchContent)
+FetchContent_Declare(eigen
+  URL https://github.com/eigen-mirror/eigen/archive/refs/tags/3.4.0.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR aeronav-no-cmake
+  FIND_PACKAGE_ARGS 3.3 NO_MODULE)
+FetchContent_MakeAvailable(eigen)
+if(NOT TARGET Eigen3::Eigen)
+  add_library(aeronav_eigen INTERFACE)
+  # SYSTEM keeps Eigen's headers out of our strict -Werror / /WX warning set.
+  target_include_directories(aeronav_eigen SYSTEM INTERFACE "${eigen_SOURCE_DIR}")
+  add_library(Eigen3::Eigen ALIAS aeronav_eigen)
+endif()
+
 add_library(aeronav_grid STATIC src/grid_astar.cpp)
 add_library(aeronav::grid ALIAS aeronav_grid)
 target_include_directories(aeronav_grid PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(aeronav_grid PUBLIC cxx_std_17)
 aeronav_enable_warnings(aeronav_grid)
+
+add_library(aeronav_arm STATIC src/arm.cpp)
+add_library(aeronav::arm ALIAS aeronav_arm)
+target_include_directories(aeronav_arm PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(aeronav_arm PUBLIC Eigen3::Eigen)
+target_compile_features(aeronav_arm PUBLIC cxx_std_17)
+aeronav_enable_warnings(aeronav_arm)
 
 if(AERONAV_BUILD_BENCH)
   add_executable(bench_astar bench/bench_astar.cpp)
@@ -38,7 +64,6 @@ if(AERONAV_BUILD_BENCH)
 endif()
 
 if(AERONAV_BUILD_TESTS)
-  include(FetchContent)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
   FetchContent_Declare(googletest
@@ -52,6 +77,11 @@ if(AERONAV_BUILD_TESTS)
   target_link_libraries(test_grid_astar PRIVATE aeronav::grid GTest::gtest_main)
   aeronav_enable_warnings(test_grid_astar)
   gtest_discover_tests(test_grid_astar)
+
+  add_executable(test_arm tests/test_arm.cpp)
+  target_link_libraries(test_arm PRIVATE aeronav::arm GTest::gtest_main)
+  aeronav_enable_warnings(test_arm)
+  gtest_discover_tests(test_arm)
 endif()
 
 if(AERONAV_BUILD_PYTHON)
@@ -69,7 +99,7 @@ if(AERONAV_BUILD_PYTHON)
   find_package(pybind11 CONFIG REQUIRED)
 
   pybind11_add_module(aeronav_core src/bindings.cpp)
-  target_link_libraries(aeronav_core PRIVATE aeronav::grid)
+  target_link_libraries(aeronav_core PRIVATE aeronav::grid aeronav::arm)
   target_compile_definitions(aeronav_core PRIVATE AERONAV_CORE_VERSION="${PROJECT_VERSION}")
   aeronav_enable_warnings(aeronav_core)
 
