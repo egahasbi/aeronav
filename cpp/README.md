@@ -8,4 +8,4 @@ C++17 grid A* core for AeroNav (8-connected A*, supercover line of sight, string
 - `bench/` - native micro-benchmark
 - `python/aeronav_core.pyi` - type stub (a copy lives in `backend/stubs/` and a test keeps them identical)
 
-Build and benchmark instructions are in the repository README ("C++ Core"); design notes are in `docs/ARCHITECTURE_TRADEOFFS.md` section 6.
+Build and benchmark instructions are in `docs/BENCHMARKS.md` ("C++ Core"); design notes are in `docs/ARCHITECTURE_TRADEOFFS.md` section 6.
